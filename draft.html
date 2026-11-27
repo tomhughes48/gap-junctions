@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gap Junctions: the key to allowing a wave to pass over many cells</title>
+<style>
+  :root {
+    --bg: #fbfaf7;
+    --panel: #ffffff;
+    --ink: #1f1d2b;
+    --muted: #625f70;
+    --line: #e4e1da;
+    --hot: #e8590c;
+    --junction: #0b7285;
+    --off: #868e96;
+    --liver: #a8403a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 24px 20px 36px; }
+  h1 { font-size: clamp(1.6rem, 3.2vw, 2.3rem); margin: 0 0 8px; letter-spacing: -0.01em; }
+  .lede { font-size: 1.06rem; color: var(--muted); margin: 0 0 20px; max-width: 70ch; line-height: 1.5; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; }
+  canvas { display: block; width: 100%; }
+  #scene { aspect-ratio: 1000 / 540; }
+  #traces { height: 360px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 0.88rem; color: var(--muted); margin-top: 10px; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+  .sdot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: #9775fa; }
+  .bar { width: 18px; height: 3px; display: inline-block; background: var(--junction); border-radius: 2px; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  #toggle {
+    font: inherit; font-size: 1.08rem; font-weight: 650; padding: 13px 20px; border-radius: 999px;
+    border: 2px solid var(--junction); background: var(--junction); color: #fff; cursor: pointer;
+    min-width: 240px; transition: background .2s, color .2s, border-color .2s;
+  }
+  #toggle[aria-pressed="false"] { background: #fff; color: var(--off); border-color: var(--off); }
+  #toggle:focus-visible, .small:focus-visible { outline: 3px solid #fab005; outline-offset: 3px; }
+  .small { font: inherit; font-size: .92rem; padding: 9px 14px; border-radius: 999px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); cursor: pointer; }
+  .caption { font-size: 1.0rem; line-height: 1.5; margin: 12px 2px 2px; min-height: 4.5em; }
+  footer { margin-top: 20px; font-size: .82rem; color: var(--muted); line-height: 1.5; }
+  .hint { font-size: .85rem; color: var(--muted); margin: 6px 2px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Gap Junctions: the key to allowing a wave to pass over many cells</h1>
+  <p class="lede">Certain cells in our body are connected into a network that allows for signalling waves to pass across them.
+    In the case of the pancreas (the gland responsible for releasing insulin into the blood), the waves of signalling across the cells allow for pulses of insulin release, which the liver responds best to.
+    This pulsing is important as it allows the liver to better manage blood sugar, and without it, the liver has a harder time doing this.
+    This interactive webpage allows you to visualize the effects of losing the connections between cells, called gap junctions, that allow for this network to exist.
+    Toggle the “Gap Junctions: ON” button to turn on or off the connections, and toggle the “Play” button to see the effects.</p>
+
+  <div class="grid">
+    <section class="card" aria-label="Animated pancreas, one islet zoomed in, and the liver">
+      <canvas id="scene" role="img" aria-label="A pancreas with one cluster of cells magnified. Cells light up orange when they release insulin. Insulin travels through a vein to the liver."></canvas>
+      <div class="legend">
+        <span><i class="dot" style="background:#ebe7f1;border:1px solid #d4cfe0"></i>Resting cell</span>
+        <span><i class="dot" style="background:var(--hot)"></i>Releasing insulin</span>
+        <span><i class="bar"></i>Gap junction (the connection)</span>
+        <span><i class="sdot"></i>Insulin on its way to the liver</span>
+      </div>
+    </section>
+
+    <section class="card" aria-label="Controls and graphs">
+      <div class="controls">
+        <button id="toggle" aria-pressed="true">Gap junctions: ON</button>
+        <button id="pause" class="small">Play</button>
+      </div>
+      <canvas id="traces" role="img" aria-label="Three scrolling graphs: insulin from one cell, insulin from the whole cluster, and how strongly the liver responds."></canvas>
+      <p class="caption" id="caption" aria-live="polite"></p>
+    </section>
+  </div>
+
+  <footer>
+    This is a simplified and sped-up model.
+    Based on Ravier et al. (2005) <i>Diabetes</i> 54:1798; Benninger et al. (2008) <i>Biophys J</i> 95:5048.
+  </footer>
+</div>
+
+<script>
+(() => {
+  // ================= Model =================
+  // Each beta cell is a phase oscillator with its own natural rhythm.
+  // Gap junctions = coupling to hex-grid neighbours (plus a weak islet-wide term).
+  const HEX_R = 5;                 // 91 cells
+  const BASE_FREQ = 1 / 3;         // one pulse every ~3 s on screen
+  const K = 2.2;
+  const NOISE = 0.03;
+  const cells = [];
+  const rand = mulberry32(7);
+  const gauss = () => { let u = 0, v = 0; while (!u) u = rand(); v = rand();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
+
+  for (let q = -HEX_R; q <= HEX_R; q++) {
+    for (let r = -HEX_R; r <= HEX_R; r++) {
+      const s = -q - r;
+      if (Math.max(Math.abs(q), Math.abs(r), Math.abs(s)) > HEX_R) continue;
+      const x = q + r / 2, y = r * Math.sqrt(3) / 2;
+      cells.push({
+        q, r, x: x + (rand() - .5) * .12, y: y + (rand() - .5) * .12,
+        freq: BASE_FREQ * (1 + 0.10 * (x / HEX_R) + 0.09 * gauss()),
+        phase: rand(), ca: 0, nb: []
+      });
+    }
+  }
+  const key = (q, r) => q + ',' + r;
+  const idx = new Map(cells.map((c, i) => [key(c.q, c.r), i]));
+  const DIRS = [[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+  cells.forEach(c => DIRS.forEach(([dq, dr]) => {
+    const j = idx.get(key(c.q + dq, c.r + dr));
+    if (j !== undefined) c.nb.push(j);
+  }));
+  const edges = [];
+  cells.forEach((c, i) => c.nb.forEach(j => { if (j > i) edges.push([i, j]); }));
+
+  // Wave: with gap junctions open, each cell fires a little after the neighbour that set it off.
+  // d = distance from where the wave starts (right edge, where the fastest cells are), 0..1.
+  // WAVE_LAG = fraction of a cycle the wave takes to cross the cluster.
+  const WAVE_LAG = 0.30;
+  const START = { x: HEX_R * 0.95, y: -HEX_R * 0.25 };
+  const dMax = Math.max(...cells.map(c => Math.hypot(c.x - START.x, c.y - START.y)));
+  cells.forEach(c => { c.d = Math.hypot(c.x - START.x, c.y - START.y) / dMax; });
+  // phase measured relative to the wave (cells riding the same wave share the same value)
+  const waveP = c => 2 * Math.PI * (c.phase + WAVE_LAG * c.d);
+
+  // Release as a function of where the cell is in its cycle: fast rise, plateau, slower fall.
+  const smooth = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
+  function releaseOf(p) {
+    if (p < 0.06) return smooth(p / 0.06);
+    if (p < 0.30) return 1;
+    if (p < 0.50) return 1 - smooth((p - 0.30) / 0.20);
+    return 0;
+  }
+
+  const state = { coupled: true, junction: 1, paused: true, t: 0, insulin: 0, selected: 0, sync: 0,
+                  liver: 1, flash: 0 };
+  state.selected = cells.reduce((best, c, i) => (c.x - c.y * .3 < cells[best].x - cells[best].y * .3 ? i : best), 0);
+
+  // Insulin "packets" travelling down the portal vein to the liver.
+  const TRAVEL = 1.4;              // seconds from pancreas to liver
+  const packets = [];
+  let spawnAcc = 0;
+
+  function step(dt) {
+    const target = state.coupled ? 1 : 0;
+    state.junction += (target - state.junction) * Math.min(1, dt * 4);
+    const k = K * state.junction;
+    const dphi = new Float64Array(cells.length);
+    let mx = 0, my = 0;
+    for (const c of cells) { mx += Math.cos(waveP(c)); my += Math.sin(waveP(c)); }
+    mx /= cells.length; my /= cells.length;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      let pull = 0;
+      if (k > 1e-3) {
+        for (const j of c.nb) pull += Math.sin(waveP(cells[j]) - waveP(c));
+        const a = waveP(c);
+        const global = my * Math.cos(a) - mx * Math.sin(a);
+        pull = k * (0.55 * pull / c.nb.length + 0.45 * global) / (2 * Math.PI) * 2.5;
+      }
+      dphi[i] = (c.freq + pull) * dt + NOISE * Math.sqrt(dt) * gauss();
+    }
+    let sx = 0, sy = 0, total = 0;
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      c.phase = ((c.phase + dphi[i]) % 1 + 1) % 1;
+      c.ca = releaseOf(c.phase);
+      total += c.ca;
+      sx += Math.cos(waveP(c)); sy += Math.sin(waveP(c));
+    }
+    const drive = total / cells.length;
+    state.insulin += (drive - state.insulin) * Math.min(1, dt / 0.25);
+    const r = Math.hypot(sx, sy) / cells.length;
+    state.sync += (r - state.sync) * Math.min(1, dt / 0.8);
+
+    // packets: number sent is proportional to insulin output
+    spawnAcc += state.insulin * 22 * dt;
+    while (spawnAcc >= 1) { packets.push({ t: 0, jitter: (rand() - .5) }); spawnAcc -= 1; }
+    for (let i = packets.length - 1; i >= 0; i--) {
+      packets[i].t += dt / TRAVEL;
+      if (packets[i].t >= 1) { packets.splice(i, 1); state.flash = Math.min(1, state.flash + 0.05); }
+    }
+    state.flash *= Math.exp(-dt / 0.35);
+
+    // Liver response. NOT a mechanism: it directly shows the experimental finding that the liver
+    // responds more strongly to pulsed insulin than to the same amount delivered steadily
+    // (Matveyenko et al. 2012). Response tracks how pulsed the arriving insulin is.
+    const amp = pulseAmplitude();
+    const liverTarget = 0.25 + 0.75 * Math.min(1, amp / 0.75);
+    state.liver += (liverTarget - state.liver) * Math.min(1, dt / 2.0);
+    state.t += dt;
+  }
+
+  // ================= History for the graphs =================
+  const WINDOW = 24, RATE = 30, N = WINDOW * RATE;
+  const hist = { cell: new Float32Array(N), ins: new Float32Array(N), liver: new Float32Array(N),
+                 on: new Uint8Array(N), head: 0, count: 0 };
+  function record() {
+    hist.cell[hist.head] = cells[state.selected].ca;
+    hist.ins[hist.head] = state.insulin;
+    hist.liver[hist.head] = state.liver;
+    hist.on[hist.head] = state.coupled ? 1 : 0;
+    hist.head = (hist.head + 1) % N; hist.count = Math.min(N, hist.count + 1);
+  }
+  // swing in insulin output over the last ~4 s, delayed by the travel time to the liver
+  function pulseAmplitude() {
+    const lag = Math.round(TRAVEL * RATE), span = 4 * RATE;
+    if (hist.count < lag + span) return 1;
+    let lo = Infinity, hi = -Infinity;
+    for (let k = lag; k < lag + span; k++) {
+      const v = hist.ins[(hist.head - 1 - k + 2 * N) % N];
+      if (v < lo) lo = v; if (v > hi) hi = v;
+    }
+    return hi - lo;
+  }
+
+  // ================= Drawing =================
+  const sceneCv = document.getElementById('scene');
+  const traceCv = document.getElementById('traces');
+  const sctx = sceneCv.getContext('2d'), tctx = traceCv.getContext('2d');
+  function fit(cv, ctx) {
+    const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return [w, h];
+  }
+  const REST = [235, 231, 241], HOT = [232, 89, 12];
+  const lerpRGB = (a, b, t) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(',')})`;
+  const FONT = '-apple-system, Segoe UI, Roboto, sans-serif';
+
+  // Scene layout in logical units (1000 x 540)
+  const IC = { x: 300, y: 222, r: 190 };            // zoom circle (one islet)
+  const CELL_SCALE = IC.r / (HEX_R + 1.35);
+  const SPOT = { x: 330, y: 482 };                  // where that islet sits in the pancreas
+  const VEIN = [[548, 478], [650, 470], [640, 300], [692, 212]]; // cubic bezier, pancreas -> liver
+  let sceneScale = 1;
+
+  function bez(t) {
+    const [p0, p1, p2, p3] = VEIN, u = 1 - t;
+    const f = (i) => u*u*u*p0[i] + 3*u*u*t*p1[i] + 3*u*t*t*p2[i] + t*t*t*p3[i];
+    return [f(0), f(1)];
+  }
+
+  function pancreasPath(c) {
+    c.beginPath();
+    c.moveTo(60, 478);
+    c.bezierCurveTo(95, 448, 210, 452, 320, 456);
+    c.bezierCurveTo(420, 460, 470, 432, 525, 436);
+    c.bezierCurveTo(585, 440, 598, 508, 545, 520);
+    c.bezierCurveTo(485, 532, 420, 506, 320, 503);
+    c.bezierCurveTo(215, 500, 105, 516, 60, 478);
+    c.closePath();
+  }
+  function liverPath(c) {
+    c.beginPath();
+    c.moveTo(640, 150);
+    c.bezierCurveTo(690, 92, 880, 66, 955, 112);
+    c.bezierCurveTo(992, 140, 972, 255, 905, 288);
+    c.bezierCurveTo(840, 318, 790, 282, 745, 250);
+    c.bezierCurveTo(700, 220, 615, 192, 640, 150);
+    c.closePath();
+  }
+
+  function drawScene() {
+    const [w, h] = fit(sceneCv, sctx);
+    sceneScale = w / 1000;
+    sctx.save();
+    sctx.scale(sceneScale, sceneScale);
+    sctx.clearRect(0, 0, 1000, 540);
+
+    // --- portal vein ---
+    sctx.lineCap = 'round';
+    sctx.beginPath(); sctx.moveTo(...VEIN[0]); sctx.bezierCurveTo(...VEIN[1], ...VEIN[2], ...VEIN[3]);
+    sctx.strokeStyle = '#d8b4c4'; sctx.lineWidth = 20; sctx.stroke();
+    sctx.strokeStyle = '#f3e3ea'; sctx.lineWidth = 13; sctx.stroke();
+    // packets
+    sctx.fillStyle = '#9775fa';
+    for (const p of packets) {
+      const [x, y] = bez(p.t);
+      sctx.beginPath(); sctx.arc(x + p.jitter * 4, y + p.jitter * 3, 4.2, 0, 2 * Math.PI); sctx.fill();
+    }
+
+    // --- pancreas ---
+    pancreasPath(sctx);
+    sctx.fillStyle = '#f5dccb'; sctx.fill();
+    sctx.lineWidth = 2; sctx.strokeStyle = '#d9a98a'; sctx.stroke();
+    // other islets (not shown in detail)
+    const others = [[110,480],[170,470],[215,490],[265,474],[395,486],[450,470],[490,492],[530,462],[560,495]];
+    sctx.fillStyle = '#e9c3a9';
+    for (const [x, y] of others) { sctx.beginPath(); sctx.arc(x, y, 5, 0, 2 * Math.PI); sctx.fill(); }
+    sctx.font = `600 17px ${FONT}`; sctx.fillStyle = '#9a6a4f';
+    sctx.fillText('Pancreas', 64, 534);
+
+    // --- zoom connector ---
+    sctx.strokeStyle = 'rgba(98,95,112,.45)'; sctx.lineWidth = 1.5; sctx.setLineDash([5, 5]);
+    const a1 = Math.PI * 0.5 + 0.95, a2 = Math.PI * 0.5 - 0.95;
+    sctx.beginPath();
+    sctx.moveTo(SPOT.x, SPOT.y); sctx.lineTo(IC.x + IC.r * Math.cos(a1), IC.y + IC.r * Math.sin(a1));
+    sctx.moveTo(SPOT.x, SPOT.y); sctx.lineTo(IC.x + IC.r * Math.cos(a2), IC.y + IC.r * Math.sin(a2));
+    sctx.stroke(); sctx.setLineDash([]);
+    // the highlighted islet: glows with the cluster's output
+    sctx.beginPath(); sctx.arc(SPOT.x, SPOT.y, 8, 0, 2 * Math.PI);
+    sctx.fillStyle = lerpRGB(REST, HOT, state.insulin); sctx.fill();
+    sctx.lineWidth = 2; sctx.strokeStyle = '#1f1d2b'; sctx.stroke();
+
+    // --- zoom circle: one islet ---
+    sctx.beginPath(); sctx.arc(IC.x, IC.y, IC.r, 0, 2 * Math.PI);
+    sctx.fillStyle = '#f6f3fa'; sctx.fill();
+    sctx.lineWidth = 3; sctx.strokeStyle = '#cfc8dc'; sctx.stroke();
+    sctx.font = `600 16px ${FONT}`; sctx.fillStyle = '#625f70'; sctx.textAlign = 'center';
+    sctx.fillText('One cluster of insulin cells, magnified', IC.x, 20);
+    sctx.textAlign = 'left';
+
+    if (state.junction > 0.02) {
+      sctx.strokeStyle = `rgba(11,114,133,${0.75 * state.junction})`;
+      sctx.lineWidth = Math.max(1.5, CELL_SCALE * 0.09);
+      sctx.beginPath();
+      for (const [i, j] of edges) {
+        const a = cells[i], b = cells[j];
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const dx = (b.x - a.x) * .5 * state.junction, dy = (b.y - a.y) * .5 * state.junction;
+        sctx.moveTo(IC.x + (mx - dx) * CELL_SCALE, IC.y + (my - dy) * CELL_SCALE);
+        sctx.lineTo(IC.x + (mx + dx) * CELL_SCALE, IC.y + (my + dy) * CELL_SCALE);
+      }
+      sctx.stroke();
+    }
+    const rad = CELL_SCALE * 0.40;
+    cells.forEach((c, i) => {
+      const x = IC.x + c.x * CELL_SCALE, y = IC.y + c.y * CELL_SCALE;
+      sctx.beginPath(); sctx.arc(x, y, rad, 0, 2 * Math.PI);
+      sctx.fillStyle = lerpRGB(REST, HOT, c.ca); sctx.fill();
+      sctx.lineWidth = 1; sctx.strokeStyle = 'rgba(80,70,110,.25)'; sctx.stroke();
+    });
+
+    // --- liver ---
+    const L = state.liver;
+    sctx.save();
+    sctx.shadowColor = `rgba(232,89,12,${0.85 * state.flash * L})`;
+    sctx.shadowBlur = 28 * state.flash;
+    liverPath(sctx);
+    sctx.fillStyle = lerpRGB([214, 200, 196], [168, 64, 58], 0.2 + 0.8 * L); sctx.fill();
+    sctx.restore();
+    liverPath(sctx); sctx.lineWidth = 2; sctx.strokeStyle = '#8c3a35'; sctx.stroke();
+    sctx.font = `700 20px ${FONT}`; sctx.fillStyle = '#fff'; sctx.textAlign = 'center';
+    sctx.fillText('Liver', 830, 175);
+    // response gauge
+    const gx = 705, gy = 345, gw = 255, gh = 18;
+    sctx.font = `600 16px ${FONT}`; sctx.fillStyle = '#625f70';
+    sctx.fillText('How strongly the liver responds', gx + gw / 2, gy - 12);
+    sctx.fillStyle = '#efecf3'; roundRect(sctx, gx, gy, gw, gh, 9); sctx.fill();
+    sctx.fillStyle = '#a8403a'; roundRect(sctx, gx, gy, Math.max(gh, gw * L), gh, 9); sctx.fill();
+    // Gap junctions on: liver is recovering (or already strong). Off: it is declining.
+    const status = state.coupled
+      ? (L > 0.6 ? ['Strong', '#2b8a3e'] : ['Strengthening…', '#e67700'])
+      : (L > 0.6 ? ['Strong', '#2b8a3e'] : L > 0.4 ? ['Weakening…', '#c92a2a'] : ['Weak', '#c92a2a']);
+    sctx.font = `700 18px ${FONT}`; sctx.fillStyle = status[1];
+    sctx.fillText(status[0], gx + gw / 2, gy + gh + 24);
+    sctx.font = `14px ${FONT}`; sctx.fillStyle = '#625f70';
+    const vm = bez(0.35);
+    sctx.fillText('vein to the liver', vm[0] + 78, vm[1] + 22);
+    sctx.textAlign = 'left';
+    sctx.restore();
+  }
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+  }
+
+  function drawTraces() {
+    const [w, h] = fit(traceCv, tctx);
+    tctx.clearRect(0, 0, w, h);
+    const padL = 6, padR = 6, gap = 30, top1 = 20, ph = (h - top1 - 2 * gap - 20) / 3;
+    const panels = [
+      { data: hist.cell, color: '#1f1d2b', width: 2, label: 'Insulin release from an individual cell' },
+      { data: hist.ins, color: '#e8590c', width: 3, label: 'Insulin from the whole cluster' },
+      { data: hist.liver, color: '#a8403a', width: 3, label: 'How strongly the liver responds' }
+    ];
+    const n = hist.count, plotW = w - padL - padR;
+    const xAt = k => padL + plotW * (1 - (n - 1 - k) / (N - 1));
+    panels.forEach((p, pi) => {
+      const y0 = top1 + pi * (ph + gap);
+      tctx.fillStyle = 'rgba(134,142,150,.13)';
+      for (let k = 0; k < n; k++) {
+        const ii = (hist.head - n + k + N) % N;
+        if (!hist.on[ii]) tctx.fillRect(xAt(k), y0, plotW / (N - 1) + .6, ph);
+      }
+      tctx.strokeStyle = '#e4e1da'; tctx.lineWidth = 1;
+      tctx.strokeRect(padL, y0, plotW, ph);
+      tctx.fillStyle = '#625f70'; tctx.font = `600 13px ${FONT}`;
+      tctx.fillText(p.label, padL, y0 - 7);
+      tctx.beginPath();
+      for (let k = 0; k < n; k++) {
+        const ii = (hist.head - n + k + N) % N;
+        const x = xAt(k), y = y0 + ph - 4 - p.data[ii] * (ph - 10);
+        k ? tctx.lineTo(x, y) : tctx.moveTo(x, y);
+      }
+      tctx.strokeStyle = p.color; tctx.lineWidth = p.width; tctx.lineJoin = 'round'; tctx.stroke();
+    });
+    tctx.fillStyle = '#625f70'; tctx.font = `12px ${FONT}`;
+    tctx.fillText('← earlier', padL, h - 4);
+    const nowTxt = 'now →'; tctx.fillText(nowTxt, w - padR - tctx.measureText(nowTxt).width, h - 4);
+    if (hist.on.some(v => !v)) {
+      const t = 'grey = gap junctions off';
+      tctx.fillText(t, (w - tctx.measureText(t).width) / 2, h - 4);
+    }
+  }
+
+  // ================= UI =================
+  const btn = document.getElementById('toggle'), pauseBtn = document.getElementById('pause');
+  const capEl = document.getElementById('caption');
+  const CAPTIONS = {
+    on: '<strong>With gap junctions</strong><br>The cells are connected and act as a network. The signal for insulin release travels as a wave along the cells, leading to pulses of insulin being released into the bloodstream, and the liver responds strongly to them.',
+    off: '<strong>Without gap junctions</strong><br>Now, the connections between cells no longer exist, so they can no longer act as a network, preventing the waves of signalling. Each cell still releases insulin in pulses, but no longer together, so the cluster as a whole no longer releases it in pulses, which results in the liver responding worse.'
+  };
+  function setCoupled(on) {
+    state.coupled = on;
+    btn.setAttribute('aria-pressed', String(on));
+    btn.textContent = 'Gap junctions: ' + (on ? 'ON' : 'OFF');
+    capEl.innerHTML = CAPTIONS[on ? 'on' : 'off'];
+  }
+  btn.addEventListener('click', () => setCoupled(!state.coupled));
+  pauseBtn.addEventListener('click', () => {
+    state.paused = !state.paused; pauseBtn.textContent = state.paused ? 'Play' : 'Pause';
+  });
+  setCoupled(true);
+
+  // Warm up so the page opens already in rhythm with full graphs.
+  for (let i = 0; i < 20 * 60; i++) step(1 / 60);
+  for (let i = 0; i < N; i++) { step(1 / (2 * RATE)); step(1 / (2 * RATE)); record(); }
+
+  let last = performance.now(), acc = 0;
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000); last = now;
+    if (!state.paused) {
+      acc += dt;
+      while (acc >= 1 / RATE) { step(1 / (2 * RATE)); step(1 / (2 * RATE)); record(); acc -= 1 / RATE; }
+    }
+    drawScene(); drawTraces();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  window.sim = { state, cells, step, record, setCoupled };
+
+  function mulberry32(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+})();
+</script>
+</body>
+</html>
